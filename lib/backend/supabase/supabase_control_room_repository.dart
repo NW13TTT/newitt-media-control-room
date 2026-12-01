@@ -10,7 +10,9 @@ class SupabaseControlRoomRepository
     implements
         ControlRoomRepository,
         ControlRoomRepositoryFactory,
-        MediaStorageUsageRepository {
+        MediaStorageUsageRepository,
+        WebsiteCalendarRepository,
+        AlcesterBookingRepository {
   SupabaseControlRoomRepository(this.client, [this._profile]);
 
   final SupabaseClient client;
@@ -23,6 +25,34 @@ class SupabaseControlRoomRepository
     }
     return profile;
   }
+
+  Future<Map<String, dynamic>?> _alcester(String websiteId,
+      [Map<String, dynamic> policy = const {}]) async {
+    if (profile.role != AuthRole.owner ||
+        !profile.websiteIds.contains(websiteId)) {
+      throw StateError('Website booking access is required.');
+    }
+    final result = await client.rpc('alcester_admin', params: {
+      'p_website': websiteId,
+      ...policy,
+    });
+    return result == null ? null : Map<String, dynamic>.from(result as Map);
+  }
+
+  @override
+  Future<Map<String, dynamic>?> loadAlcesterBookings(String websiteId) =>
+      _alcester(websiteId);
+
+  @override
+  Future<Map<String, dynamic>?> saveAlcesterPolicy(String websiteId,
+      {required int capacity, required bool enabled,
+      required bool instalments, int? minimumPence}) =>
+      _alcester(websiteId, {
+        'p_capacity': capacity,
+        'p_enabled': enabled,
+        'p_instalments': instalments,
+        'p_minimum': minimumPence,
+      });
 
   @override
   Future<WebsiteCalendarData> loadWebsiteCalendar(String websiteId) async {

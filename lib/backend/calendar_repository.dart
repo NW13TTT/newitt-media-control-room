@@ -35,3 +35,10 @@ class WebsiteCalendarData {
 abstract interface class WebsiteCalendarRepository {
   Future<WebsiteCalendarData> loadWebsiteCalendar(String websiteId);
 }
+
+abstract interface class AlcesterBookingRepository {
+  Future<Map<String, dynamic>?> loadAlcesterBookings(String websiteId);
+  Future<Map<String, dynamic>?> saveAlcesterPolicy(String websiteId,
+      {required int capacity, required bool enabled,
+      required bool instalments, int? minimumPence});
+}

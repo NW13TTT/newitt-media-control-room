@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../backend/calendar_repository.dart';
 import '../backend/control_room_repository.dart';
+import 'alcester_booking_screen.dart';
 
 class WebsiteCalendarScreen extends StatefulWidget {
   const WebsiteCalendarScreen({
@@ -41,6 +42,16 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
       appBar: AppBar(
         title: Text('${widget.websiteName} calendar'),
         actions: [
+          if (widget.repository is AlcesterBookingRepository)
+            TextButton(
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => AlcesterBookingScreen(
+                  websiteId: widget.websiteId,
+                  repository: widget.repository as AlcesterBookingRepository,
+                ),
+              )),
+              child: const Text('Alcester bookings'),
+            ),
           IconButton(
             onPressed: refresh,
             tooltip: 'Refresh calendar',
