@@ -14,6 +14,7 @@ import 'media_picker.dart';
 import 'media_selection.dart';
 import 'website_feature_inventory_screen.dart';
 import 'website_calendar_screen.dart';
+import 'website_event_manager.dart';
 import '../core/layout/responsive.dart';
 import '../help/smart_help_button.dart';
 import '../websites/website_model.dart';
@@ -89,6 +90,23 @@ class WebsiteManagementScreen extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (calendarRepository is WebsiteEventRepository)
+                  for (final website in calendarWebsites)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.event_available_outlined),
+                        label: const Text('Manage Essex Paranormal events'),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => WebsiteEventManager(
+                              websiteId: website.id!,
+                              repository: calendarRepository as WebsiteEventRepository,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 if (calendarRepository is WebsiteCalendarRepository)
                   for (final website in calendarWebsites)
                     Padding(

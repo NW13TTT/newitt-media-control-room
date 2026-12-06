@@ -42,3 +42,13 @@ abstract interface class AlcesterBookingRepository {
       {required int capacity, required bool enabled,
       required bool instalments, int? minimumPence});
 }
+
+abstract interface class WebsiteEventRepository {
+  Future<List<ContentRecord>> listWebsiteEvents(String websiteId);
+
+  Future<void> saveWebsiteEvent(String websiteId, Map<String, dynamic> content,
+      {ContentRecord? draft});
+
+  Future<void> setWebsiteEventPublished(String websiteId, ContentRecord event,
+      {required bool published});
+}

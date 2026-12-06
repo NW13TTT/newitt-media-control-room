@@ -12,6 +12,7 @@ class SupabaseControlRoomRepository
         ControlRoomRepositoryFactory,
         MediaStorageUsageRepository,
         WebsiteCalendarRepository,
+        WebsiteEventRepository,
         AlcesterBookingRepository {
   SupabaseControlRoomRepository(this.client, [this._profile]);
 
@@ -53,6 +54,95 @@ class SupabaseControlRoomRepository
         'p_instalments': instalments,
         'p_minimum': minimumPence,
       });
+
+  void _requireWebsiteEventAccess(String websiteId) {
+    if (profile.role != AuthRole.owner || !profile.websiteIds.contains(websiteId)) {
+      throw StateError('Website owner access is required.');
+    }
+  }
+
+  @override
+  Future<List<ContentRecord>> listWebsiteEvents(String websiteId) async {
+    _requireWebsiteEventAccess(websiteId);
+    final rows = await client
+        .from('website_content')
+        .select('id, content_key, content, updated_at, content_status')
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content->>recordType', 'event')
+        .order('updated_at', ascending: false);
+    return [
+      for (final row in rows)
+        ContentRecord(
+          id: row['id'] as String,
+          websiteId: websiteId,
+          contentKey: row['content_key'] as String,
+          content: Map<String, dynamic>.from(row['content'] as Map),
+          updatedAt: DateTime.tryParse(row['updated_at'] as String),
+          status: row['content_status'] as String,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> saveWebsiteEvent(String websiteId, Map<String, dynamic> content,
+      {ContentRecord? draft}) async {
+    _requireWebsiteEventAccess(websiteId);
+    final data = {...content, 'recordType': 'event'};
+    if (draft == null) {
+      final random = Random.secure();
+      final suffix = List.generate(16, (_) => random.nextInt(256)
+          .toRadixString(16).padLeft(2, '0')).join();
+      await client.from('website_content').insert({
+        'tenant_id': profile.tenantId,
+        'website_id': websiteId,
+        'content_key': 'event-$suffix',
+        'content': data,
+        'content_status': 'DRAFT',
+      });
+      return;
+    }
+    if (draft.websiteId != websiteId || draft.status != 'DRAFT') {
+      throw StateError('Only an unpublished event draft can be edited.');
+    }
+    final updated = await client.from('website_content').update({'content': data})
+        .eq('id', draft.id)
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content_status', 'DRAFT')
+        .eq('content->>recordType', 'event')
+        .eq('updated_at', draft.updatedAt!.toUtc().toIso8601String())
+        .select('id')
+        .maybeSingle();
+    if (updated == null) {
+      throw StateError('This event changed. Refresh before editing it again.');
+    }
+  }
+
+  @override
+  Future<void> setWebsiteEventPublished(String websiteId, ContentRecord event,
+      {required bool published}) async {
+    _requireWebsiteEventAccess(websiteId);
+    if (event.websiteId != websiteId || event.content['recordType'] != 'event') {
+      throw StateError('This event does not belong to the selected website.');
+    }
+    if (published) {
+      await publishContent(websiteId: websiteId, contentKey: event.contentKey);
+      return;
+    }
+    final updated = await client.from('website_content')
+        .update({'content_status': 'DRAFT'})
+        .eq('id', event.id)
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content_status', 'PUBLISHED')
+        .eq('content->>recordType', 'event')
+        .select('id')
+        .maybeSingle();
+    if (updated == null) {
+      throw StateError('This listing changed. Refresh and try again.');
+    }
+  }
 
   @override
   Future<WebsiteCalendarData> loadWebsiteCalendar(String websiteId) async {
