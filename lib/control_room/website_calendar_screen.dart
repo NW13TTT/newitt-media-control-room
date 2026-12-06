@@ -44,12 +44,14 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
         actions: [
           if (widget.repository is AlcesterBookingRepository)
             TextButton(
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => AlcesterBookingScreen(
-                  websiteId: widget.websiteId,
-                  repository: widget.repository as AlcesterBookingRepository,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => AlcesterBookingScreen(
+                    websiteId: widget.websiteId,
+                    repository: widget.repository as AlcesterBookingRepository,
+                  ),
                 ),
-              )),
+              ),
               child: const Text('Alcester bookings'),
             ),
           IconButton(
@@ -112,10 +114,11 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
                           )
                           .toList()
                         ..sort((a, b) => a.start.compareTo(b.start));
-                  if (events.isEmpty)
+                  if (events.isEmpty) {
                     return const Center(
                       child: Text('No calendar entries this month.'),
                     );
+                  }
                   return ListView.builder(
                     padding: const EdgeInsets.all(16),
                     itemCount: events.length,
@@ -197,8 +200,9 @@ class _CalendarEvent {
       'investigation',
       'appointment',
       'convention',
-    ].contains(recordType))
+    ].contains(recordType)) {
       return null;
+    }
     final start = _date(data['date']);
     if (start == null) return null;
     final end = _date(data['endDate']) ?? start;
@@ -223,8 +227,9 @@ class _CalendarEvent {
   }
 
   static DateTime? _date(dynamic value) {
-    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value))
+    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
       return null;
+    }
     final date = DateTime.tryParse('${value}T00:00:00Z');
     return date?.toIso8601String().split('T').first == value ? date : null;
   }

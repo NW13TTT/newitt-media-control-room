@@ -1,10 +1,12 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../auth/auth_models.dart';
 import '../calendar_repository.dart';
 import '../control_room_repository.dart';
+import '../event_artwork_repository.dart';
 
 class SupabaseControlRoomRepository
     implements
@@ -13,6 +15,7 @@ class SupabaseControlRoomRepository
         MediaStorageUsageRepository,
         WebsiteCalendarRepository,
         WebsiteEventRepository,
+        WebsiteEventArtworkRepository,
         AlcesterBookingRepository {
   SupabaseControlRoomRepository(this.client, [this._profile]);
 
@@ -59,6 +62,38 @@ class SupabaseControlRoomRepository
     if (profile.role != AuthRole.owner || !profile.websiteIds.contains(websiteId)) {
       throw StateError('Website owner access is required.');
     }
+  }
+
+  String _eventArtworkPrefix(String websiteId) =>
+      '${profile.tenantId}/$websiteId/event-artwork/';
+
+  @override
+  Future<String> stageEventArtwork(String websiteId, Uint8List bytes) async {
+    _requireWebsiteEventAccess(websiteId);
+    final mime = eventArtworkMimeType(bytes);
+    if (mime == null) throw const FormatException('Invalid event artwork');
+    final random = Random.secure();
+    final id = List.generate(16, (_) => random.nextInt(256)
+        .toRadixString(16).padLeft(2, '0')).join();
+    final path = '${_eventArtworkPrefix(websiteId)}$id.${mime.split('/').last}';
+    // Staging only: no Media Library row, which could be auto-published by
+    // a tenant's public-media settings.
+    await client.storage.from('website-media').uploadBinary(
+      path, bytes, fileOptions: FileOptions(contentType: mime),
+    );
+    return path;
+  }
+
+  @override
+  Future<String> previewEventArtwork(String websiteId, String path) async {
+    _requireWebsiteEventAccess(websiteId);
+    final prefix = _eventArtworkPrefix(websiteId);
+    if (!path.startsWith(prefix) ||
+        !RegExp(r'^[a-f0-9]{32}\.(jpeg|png|webp)$')
+            .hasMatch(path.substring(prefix.length))) {
+      throw StateError('Event artwork is unavailable.');
+    }
+    return client.storage.from('website-media').createSignedUrl(path, 300);
   }
 
   @override
@@ -128,6 +163,15 @@ class SupabaseControlRoomRepository
     }
     if (published) {
       await publishContent(websiteId: websiteId, contentKey: event.contentKey);
+      final publication = await client.from('website_content')
+          .select('content_status')
+          .eq('id', event.id)
+          .eq('tenant_id', profile.tenantId)
+          .eq('website_id', websiteId)
+          .maybeSingle();
+      if (publication?['content_status'] != 'PUBLISHED') {
+        throw StateError('Publication could not be confirmed. Refresh the listing.');
+      }
       return;
     }
     final updated = await client.from('website_content')
