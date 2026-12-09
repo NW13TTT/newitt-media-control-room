@@ -38,10 +38,10 @@ service-role or secret key to Flutter.
   fixture site. Unpublish it and check that the booking records still exist.
   Private staged artwork needs a separate publication step before it can appear
   publicly. Editing a published listing still requires unpublishing it first.
-- Open the **Essex Paranormal booking calendar** and **Alcester bookings**.
-  Search by reference or lead guest and export the shown reservations. The CSV
-  contains lead guest, places, reference and status. It excludes contact and
-  payment details. Check that saving capacity leaves checkout closed.
+- Open the **Essex Paranormal booking calendar** and expand a published fixture
+  event. Set capacity, then add a manual booking with a lead guest and place
+  count. Verify that the booking appears as confirmed and unpaid and that
+  the optional email can be blank. Manual bookings do not take payments.
 - The fixtures must cover owner access, a second tenant, duplicate
   reservations and concurrent requests at the capacity limit before release.
 

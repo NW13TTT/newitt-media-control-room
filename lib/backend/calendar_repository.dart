@@ -36,19 +36,41 @@ abstract interface class WebsiteCalendarRepository {
   Future<WebsiteCalendarData> loadWebsiteCalendar(String websiteId);
 }
 
+abstract interface class StaffEventBookingRepository {
+  Future<void> setEventCapacity(String websiteId, String eventId, int capacity);
+
+  Future<String> createEventBooking(
+    String websiteId,
+    String eventId, {
+    required String name,
+    required String email,
+    required int places,
+  });
+}
+
 abstract interface class AlcesterBookingRepository {
   Future<Map<String, dynamic>?> loadAlcesterBookings(String websiteId);
-  Future<Map<String, dynamic>?> saveAlcesterPolicy(String websiteId,
-      {required int capacity, required bool enabled,
-      required bool instalments, int? minimumPence});
+  Future<Map<String, dynamic>?> saveAlcesterPolicy(
+    String websiteId, {
+    required int capacity,
+    required bool enabled,
+    required bool instalments,
+    int? minimumPence,
+  });
 }
 
 abstract interface class WebsiteEventRepository {
   Future<List<ContentRecord>> listWebsiteEvents(String websiteId);
 
-  Future<void> saveWebsiteEvent(String websiteId, Map<String, dynamic> content,
-      {ContentRecord? draft});
+  Future<void> saveWebsiteEvent(
+    String websiteId,
+    Map<String, dynamic> content, {
+    ContentRecord? draft,
+  });
 
-  Future<void> setWebsiteEventPublished(String websiteId, ContentRecord event,
-      {required bool published});
+  Future<void> setWebsiteEventPublished(
+    String websiteId,
+    ContentRecord event, {
+    required bool published,
+  });
 }

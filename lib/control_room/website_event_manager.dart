@@ -63,12 +63,19 @@ class _WebsiteEventManagerState extends State<WebsiteEventManager> {
   Future<List<ContentRecord>> _load() =>
       widget.repository.listWebsiteEvents(widget.websiteId);
 
+  void _refresh() {
+    final refreshed = _load();
+    setState(() {
+      records = refreshed;
+    });
+  }
+
   Future<void> _apply(Future<void> Function() action) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       await action();
-      if (mounted) setState(() => records = _load());
+      if (mounted) _refresh();
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -181,7 +188,7 @@ class _WebsiteEventManagerState extends State<WebsiteEventManager> {
       actions: [
         IconButton(
           tooltip: 'Refresh',
-          onPressed: busy ? null : () => setState(() => records = _load()),
+          onPressed: busy ? null : _refresh,
           icon: const Icon(Icons.refresh),
         ),
       ],

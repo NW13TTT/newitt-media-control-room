@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../backend/calendar_repository.dart';
 import '../backend/control_room_repository.dart';
-import 'alcester_booking_screen.dart';
 
 class WebsiteCalendarScreen extends StatefulWidget {
   const WebsiteCalendarScreen({
@@ -33,7 +32,47 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
   void changeMonth(int offset) =>
       setState(() => month = DateTime.utc(month.year, month.month + offset));
 
-  void refresh() => setState(() => data = _load());
+  void refresh() {
+    final refreshed = _load();
+    setState(() {
+      data = refreshed;
+    });
+  }
+
+  Future<void> _manageBooking(
+    StaffEventBookingRepository repository,
+    _CalendarEvent event, {
+    int? capacity,
+    required bool changeCapacity,
+  }) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _BookingForm(
+        title: changeCapacity ? 'Set event capacity' : 'Add manual booking',
+        changeCapacity: changeCapacity,
+        capacity: capacity,
+        save: (name, email, places) async {
+          if (changeCapacity) {
+            await repository.setEventCapacity(
+              widget.websiteId,
+              event.id,
+              places,
+            );
+            return;
+          }
+          await repository.createEventBooking(
+            widget.websiteId,
+            event.id,
+            name: name,
+            email: email,
+            places: places,
+          );
+        },
+      ),
+    );
+    if (mounted && saved == true) refresh();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,18 +81,6 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
       appBar: AppBar(
         title: Text('${widget.websiteName} calendar'),
         actions: [
-          if (widget.repository is AlcesterBookingRepository)
-            TextButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => AlcesterBookingScreen(
-                    websiteId: widget.websiteId,
-                    repository: widget.repository as AlcesterBookingRepository,
-                  ),
-                ),
-              ),
-              child: const Text('Alcester bookings'),
-            ),
           IconButton(
             onPressed: refresh,
             tooltip: 'Refresh calendar',
@@ -131,6 +158,11 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
                           .where((item) => item.status == 'CONFIRMED')
                           .fold(0, (sum, row) => sum + row.places);
                       final capacity = records.capacity[event.id];
+                      final repository = widget.repository;
+                      final staffRepository =
+                          repository is StaffEventBookingRepository
+                          ? repository as StaffEventBookingRepository
+                          : null;
                       final dates = [
                         localizations.formatShortDate(event.start),
                         if (event.start != event.end)
@@ -146,9 +178,37 @@ class _WebsiteCalendarScreenState extends State<WebsiteCalendarScreen> {
                       ].join(' · ');
                       return Card(
                         child: ExpansionTile(
+                          key: PageStorageKey(event.id),
                           title: Text(event.title),
                           subtitle: Text(status),
                           children: [
+                            if (event.canManageBookings &&
+                                staffRepository != null)
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  TextButton(
+                                    onPressed: () => _manageBooking(
+                                      staffRepository,
+                                      event,
+                                      capacity: capacity,
+                                      changeCapacity: true,
+                                    ),
+                                    child: const Text('Set capacity'),
+                                  ),
+                                  FilledButton(
+                                    onPressed:
+                                        capacity == null || booked >= capacity
+                                        ? null
+                                        : () => _manageBooking(
+                                            staffRepository,
+                                            event,
+                                            changeCapacity: false,
+                                          ),
+                                    child: const Text('Add manual booking'),
+                                  ),
+                                ],
+                              ),
                             if (bookings.isEmpty)
                               const ListTile(title: Text('No booking records')),
                             for (final booking in bookings)
@@ -182,6 +242,7 @@ class _CalendarEvent {
     this.end,
     this.kind,
     this.status,
+    this.canManageBookings,
   );
 
   final String id;
@@ -190,6 +251,7 @@ class _CalendarEvent {
   final DateTime end;
   final String kind;
   final String status;
+  final bool canManageBookings;
 
   static _CalendarEvent? fromContent(ContentRecord record) {
     final data = record.content;
@@ -223,6 +285,9 @@ class _CalendarEvent {
       end.isBefore(start) ? start : end,
       kind,
       data['eventStatus']?.toString() ?? record.status,
+      record.status == 'PUBLISHED' &&
+          ['event', 'events'].contains(recordType) &&
+          !['Cancelled', 'Archived'].contains(data['eventStatus']),
     );
   }
 
@@ -233,4 +298,128 @@ class _CalendarEvent {
     final date = DateTime.tryParse('${value}T00:00:00Z');
     return date?.toIso8601String().split('T').first == value ? date : null;
   }
+}
+
+class _BookingForm extends StatefulWidget {
+  const _BookingForm({
+    required this.title,
+    required this.changeCapacity,
+    required this.capacity,
+    required this.save,
+  });
+
+  final String title;
+  final bool changeCapacity;
+  final int? capacity;
+  final Future<void> Function(String name, String email, int places) save;
+
+  @override
+  State<_BookingForm> createState() => _BookingFormState();
+}
+
+class _BookingFormState extends State<_BookingForm> {
+  final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  late final _places = TextEditingController(
+    text: widget.changeCapacity ? widget.capacity?.toString() : '1',
+  );
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    _places.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.save(
+        _name.text.trim(),
+        _email.text.trim(),
+        int.parse(_places.text.trim()),
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Save could not be confirmed. Close and refresh the calendar before retrying.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      title: Text(widget.title),
+      content: Form(
+        key: _form,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!widget.changeCapacity) ...[
+                const Text(
+                  'The booking will be recorded as confirmed and unpaid.',
+                ),
+                TextFormField(
+                  controller: _name,
+                  enabled: !_saving,
+                  maxLength: 200,
+                  decoration: const InputDecoration(labelText: 'Lead guest'),
+                  validator: (value) => value!.trim().isEmpty
+                      ? 'Enter the lead guest name.'
+                      : null,
+                ),
+                TextFormField(
+                  controller: _email,
+                  enabled: !_saving,
+                  maxLength: 254,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Email (optional)',
+                  ),
+                ),
+              ],
+              TextFormField(
+                controller: _places,
+                enabled: !_saving,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: widget.changeCapacity ? 'Total places' : 'Places',
+                ),
+                validator: (value) {
+                  final places = int.tryParse(value!.trim());
+                  return places == null || places < 1 || places > 2147483647
+                      ? 'Enter a valid number of places.'
+                      : null;
+                },
+              ),
+              if (_error != null) Text(_error!),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: _saving || _error != null ? null : _save,
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
 }
