@@ -42,3 +42,16 @@ jobs:
         # Without SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY the app stays
         # unconfigured. CI must not need config/local.json or live keys.
         run: flutter build web --release --no-pub
+
+  supabase-sql:
+    name: Lint Supabase migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check migration statement terminators and function config
+        # Full local Supabase replay needs Docker, Vault, pg_cron and pg_net.
+        # This cheap check catches missing semicolons and config drift only.
+        run: python3 tool/lint_supabase_migrations.py
