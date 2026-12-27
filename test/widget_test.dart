@@ -664,12 +664,14 @@ void main() {
     expect(find.text('Existing caption'), findsOneWidget);
     expect(find.text('heritage'), findsOneWidget);
 
-    final dialogFields = find.descendant(
+    Finder fieldNamed(String label) => find.descendant(
       of: find.byType(AlertDialog),
-      matching: find.byType(TextField),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.labelText == label,
+      ),
     );
-    await tester.enterText(dialogFields.at(0), 'Updated photo');
-    await tester.enterText(dialogFields.at(4), '2026-09-04');
+    await tester.enterText(fieldNamed('Title'), 'Updated photo');
+    await tester.enterText(fieldNamed('Date'), '2026-09-04');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
@@ -857,6 +859,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('draft'));
     await tester.tap(find.text('draft'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Draft home'), findsOneWidget);

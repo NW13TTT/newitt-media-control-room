@@ -65,7 +65,10 @@ class _AuthStartupGateState extends State<AuthStartupGate> {
     final status = await widget.initializeSupabase();
     if (!mounted) return;
 
-    if (status != SupabaseConnectionStatus.connected) {
+    // Missing build-time config is the documented local/CI preview path.
+    // A configured project that fails to connect still shows the retry screen.
+    if (status != SupabaseConnectionStatus.connected &&
+        status != SupabaseConnectionStatus.notConfigured) {
       setState(() {
         _status = status;
         _starting = false;
@@ -73,12 +76,15 @@ class _AuthStartupGateState extends State<AuthStartupGate> {
       return;
     }
 
+    final unconfigured = status == SupabaseConnectionStatus.notConfigured;
     final service =
         widget.authServiceBuilder?.call(status) ??
-        SupabaseAuthenticationService(Supabase.instance.client);
+        (unconfigured
+            ? const UnconfiguredAuthenticationService()
+            : SupabaseAuthenticationService(Supabase.instance.client));
     final controller = AuthController(
       service: service,
-      developmentPreviewEnabled: false,
+      developmentPreviewEnabled: unconfigured,
       hasPasswordRecoveryCallback:
           SupabaseConfig.consumePasswordRecoveryCallback(),
     );

@@ -1,0 +1,11 @@
+# Live Edge Functions currently run with JWT verification disabled.
+# These functions perform their own origin or token checks.
+
+[functions.create-booking]
+verify_jwt = false
+
+[functions.essex-sumup-sandbox]
+verify_jwt = false
+
+[functions.essex-checkout-maintenance]
+verify_jwt = false

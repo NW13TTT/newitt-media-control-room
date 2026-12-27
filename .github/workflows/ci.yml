@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter:
+    name: Analyze, test, and build web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.47.2
+        uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+
+      - name: Install locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze
+        run: flutter analyze --no-pub
+
+      - name: Test
+        run: flutter test --no-pub
+
+      - name: Build web (no production secrets)
+        # Without SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY the app stays
+        # unconfigured. CI must not need config/local.json or live keys.
+        run: flutter build web --release --no-pub
+
+  supabase-sql:
+    name: Lint Supabase migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check migration statement terminators and function config
+        # Full local Supabase replay needs Docker, Vault, pg_cron and pg_net.
+        # This cheap check catches missing semicolons and config drift only.
+        run: python3 tool/lint_supabase_migrations.py

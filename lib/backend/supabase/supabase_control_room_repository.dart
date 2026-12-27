@@ -1,12 +1,22 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../auth/auth_models.dart';
+import '../calendar_repository.dart';
 import '../control_room_repository.dart';
+import '../event_artwork_repository.dart';
 
 class SupabaseControlRoomRepository
-    implements ControlRoomRepository, ControlRoomRepositoryFactory {
+    implements
+        ControlRoomRepository,
+        ControlRoomRepositoryFactory,
+        MediaStorageUsageRepository,
+        WebsiteCalendarRepository,
+        WebsiteEventRepository,
+        WebsiteEventArtworkRepository,
+        StaffEventBookingRepository {
   SupabaseControlRoomRepository(this.client, [this._profile]);
 
   final SupabaseClient client;
@@ -18,6 +28,260 @@ class SupabaseControlRoomRepository
       throw StateError('An authenticated profile is required.');
     }
     return profile;
+  }
+
+  @override
+  Future<void> setEventCapacity(
+    String websiteId,
+    String eventId,
+    int capacity,
+  ) async {
+    _requireWebsiteEventAccess(websiteId);
+    await client.rpc(
+      'set_event_booking_capacity',
+      params: {
+        'requested_event_content_id': eventId,
+        'requested_capacity': capacity,
+      },
+    );
+  }
+
+  @override
+  Future<String> createEventBooking(
+    String websiteId,
+    String eventId, {
+    required String name,
+    required String email,
+    required int places,
+  }) async {
+    _requireWebsiteEventAccess(websiteId);
+    final reference = await client.rpc(
+      'save_event_booking',
+      params: {
+        'requested_booking_id': null,
+        'requested_event_content_id': eventId,
+        'requested_customer_name': name,
+        'requested_customer_email': email.isEmpty ? null : email,
+        'requested_customer_telephone': null,
+        'requested_attendee_count': places,
+        'requested_status': 'CONFIRMED',
+        'requested_payment_status': 'UNPAID',
+        'requested_notes': null,
+      },
+    );
+    return reference as String;
+  }
+
+  void _requireWebsiteEventAccess(String websiteId) {
+    if (profile.role != AuthRole.owner ||
+        !profile.websiteIds.contains(websiteId)) {
+      throw StateError('Website owner access is required.');
+    }
+  }
+
+  String _eventArtworkPrefix(String websiteId) =>
+      '${profile.tenantId}/$websiteId/event-artwork/';
+
+  @override
+  Future<String> stageEventArtwork(String websiteId, Uint8List bytes) async {
+    _requireWebsiteEventAccess(websiteId);
+    final mime = eventArtworkMimeType(bytes);
+    if (mime == null) throw const FormatException('Invalid event artwork');
+    final random = Random.secure();
+    final id = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final path = '${_eventArtworkPrefix(websiteId)}$id.${mime.split('/').last}';
+    // Staging only: no Media Library row, which could be auto-published by
+    // a tenant's public-media settings.
+    await client.storage
+        .from('website-media')
+        .uploadBinary(path, bytes, fileOptions: FileOptions(contentType: mime));
+    return path;
+  }
+
+  @override
+  Future<String> previewEventArtwork(String websiteId, String path) async {
+    _requireWebsiteEventAccess(websiteId);
+    final prefix = _eventArtworkPrefix(websiteId);
+    if (!path.startsWith(prefix) ||
+        !RegExp(r'^[a-f0-9]{32}\.(jpeg|png|webp)$')
+            .hasMatch(path.substring(prefix.length))) {
+      throw StateError('Event artwork is unavailable.');
+    }
+    return client.storage.from('website-media').createSignedUrl(path, 300);
+  }
+
+  @override
+  Future<List<ContentRecord>> listWebsiteEvents(String websiteId) async {
+    _requireWebsiteEventAccess(websiteId);
+    final rows = await client
+        .from('website_content')
+        .select('id, content_key, content, updated_at, content_status')
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content->>recordType', 'event')
+        .order('updated_at', ascending: false);
+    return [
+      for (final row in rows)
+        ContentRecord(
+          id: row['id'] as String,
+          websiteId: websiteId,
+          contentKey: row['content_key'] as String,
+          content: Map<String, dynamic>.from(row['content'] as Map),
+          updatedAt: DateTime.tryParse(row['updated_at'] as String),
+          status: row['content_status'] as String,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> saveWebsiteEvent(
+    String websiteId,
+    Map<String, dynamic> content, {
+    ContentRecord? draft,
+  }) async {
+    _requireWebsiteEventAccess(websiteId);
+    final data = {...content, 'recordType': 'event'};
+    if (draft == null) {
+      final random = Random.secure();
+      final suffix = List.generate(
+        16,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+      await client.from('website_content').insert({
+        'tenant_id': profile.tenantId,
+        'website_id': websiteId,
+        'content_key': 'event-$suffix',
+        'content': data,
+        'content_status': 'DRAFT',
+      });
+      return;
+    }
+    if (draft.websiteId != websiteId || draft.status != 'DRAFT') {
+      throw StateError('Only an unpublished event draft can be edited.');
+    }
+    final updated = await client
+        .from('website_content')
+        .update({'content': data})
+        .eq('id', draft.id)
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content_status', 'DRAFT')
+        .eq('content->>recordType', 'event')
+        .eq('updated_at', draft.updatedAt!.toUtc().toIso8601String())
+        .select('id')
+        .maybeSingle();
+    if (updated == null) {
+      throw StateError('This event changed. Refresh before editing it again.');
+    }
+  }
+
+  @override
+  Future<void> setWebsiteEventPublished(
+    String websiteId,
+    ContentRecord event, {
+    required bool published,
+  }) async {
+    _requireWebsiteEventAccess(websiteId);
+    if (event.websiteId != websiteId ||
+        event.content['recordType'] != 'event') {
+      throw StateError('This event does not belong to the selected website.');
+    }
+    if (published) {
+      await publishContent(websiteId: websiteId, contentKey: event.contentKey);
+      final publication = await client
+          .from('website_content')
+          .select('content_status')
+          .eq('id', event.id)
+          .eq('tenant_id', profile.tenantId)
+          .eq('website_id', websiteId)
+          .maybeSingle();
+      if (publication?['content_status'] != 'PUBLISHED') {
+        throw StateError(
+          'Publication could not be confirmed. Refresh the listing.',
+        );
+      }
+      return;
+    }
+    final updated = await client
+        .from('website_content')
+        .update({'content_status': 'DRAFT'})
+        .eq('id', event.id)
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .eq('content_status', 'PUBLISHED')
+        .eq('content->>recordType', 'event')
+        .select('id')
+        .maybeSingle();
+    if (updated == null) {
+      throw StateError('This listing changed. Refresh and try again.');
+    }
+  }
+
+  @override
+  Future<WebsiteCalendarData> loadWebsiteCalendar(String websiteId) async {
+    if (profile.role != AuthRole.owner ||
+        !profile.websiteIds.contains(websiteId)) {
+      throw StateError('Website booking access is required.');
+    }
+    final contentRequest = client
+        .from('website_content')
+        .select(
+          'id, website_id, content_key, content, updated_at, content_status',
+        )
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId);
+    final capacityRequest = client
+        .from('event_booking_settings')
+        .select('event_content_id, capacity')
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId);
+    final bookingRequest = client
+        .from('event_bookings')
+        .select(
+          'id, event_content_id, customer_name, customer_email, attendee_count, status, payment_status',
+        )
+        .eq('tenant_id', profile.tenantId)
+        .eq('website_id', websiteId)
+        .order('created_at', ascending: false);
+    final results = await Future.wait([
+      contentRequest,
+      capacityRequest,
+      bookingRequest,
+    ]);
+    return WebsiteCalendarData(
+      content: results[0]
+          .map(
+            (row) => ContentRecord(
+              id: row['id'] as String,
+              websiteId: websiteId,
+              contentKey: row['content_key'] as String,
+              content: Map<String, dynamic>.from(row['content'] as Map),
+              updatedAt: DateTime.tryParse(row['updated_at'] as String? ?? ''),
+              status: row['content_status'] as String,
+            ),
+          )
+          .toList(),
+      capacity: {
+        for (final row in results[1])
+          row['event_content_id'] as String: row['capacity'] as int,
+      },
+      bookings: results[2]
+          .map(
+            (row) => CalendarBooking(
+              reference: row['id'] as String,
+              eventId: row['event_content_id'] as String,
+              customer: row['customer_name'] as String,
+              email: row['customer_email'] as String? ?? '',
+              places: row['attendee_count'] as int,
+              status: row['status'] as String,
+              payment: row['payment_status'] as String,
+            ),
+          )
+          .toList(),
+    );
   }
 
   @override
@@ -888,6 +1152,16 @@ class SupabaseControlRoomRepository
       client.from('website_content').delete().eq('id', id);
 
   @override
+  Future<({int usedBytes, int quotaBytes})?> mediaStorageUsage() async {
+    final result = await client.rpc('website_media_storage_usage');
+    if (result is! Map) return null;
+    return (
+      usedBytes: (result['used_bytes'] as num).toInt(),
+      quotaBytes: (result['quota_bytes'] as num).toInt(),
+    );
+  }
+
+  @override
   Future<List<MediaRecord>> listMedia({String? query}) async {
     var request = client
         .from('media')
@@ -900,7 +1174,10 @@ class SupabaseControlRoomRepository
       rows.map((row) async {
         final metadata = Map<String, dynamic>.from(row['metadata'] as Map);
         final storagePath = row['storage_path'] as String;
-        if ('${metadata['type'] ?? ''}'.startsWith('image/')) {
+        metadata.remove('display_url');
+        final id = row['id'] as String;
+        if (metadata['storage_provider'] != 'r2' &&
+            '${metadata['type'] ?? ''}'.startsWith('image/')) {
           try {
             metadata['display_url'] = await client.storage
                 .from('website-media')
@@ -908,7 +1185,7 @@ class SupabaseControlRoomRepository
           } catch (_) {}
         }
         return MediaRecord(
-          id: row['id'] as String,
+          id: id,
           websiteId: row['website_id'] as String,
           storagePath: storagePath,
           title: row['title'] as String?,
@@ -942,10 +1219,7 @@ class SupabaseControlRoomRepository
             fileOptions: FileOptions(contentType: request.mediaType),
           );
     } catch (error) {
-      throw MediaUploadException(
-        MediaUploadStage.storage,
-        _safeReason(error),
-      );
+      throw MediaUploadException(MediaUploadStage.storage, _safeReason(error));
     }
     try {
       await client.from('media').insert({
@@ -956,11 +1230,12 @@ class SupabaseControlRoomRepository
         'metadata': {'type': request.mediaType},
       });
     } catch (error) {
-      await client.storage.from('website-media').remove([path]);
-      throw MediaUploadException(
-        MediaUploadStage.metadata,
-        _safeReason(error),
-      );
+      try {
+        await client.storage.from('website-media').remove([path]);
+      } catch (_) {
+        // Preserve the original metadata error for the customer.
+      }
+      throw MediaUploadException(MediaUploadStage.metadata, _safeReason(error));
     }
   }
 
@@ -975,14 +1250,19 @@ class SupabaseControlRoomRepository
     required String id,
     required String title,
     required Map<String, dynamic> metadata,
-  }) => client
-      .from('media')
-      .update({'title': title.trim(), 'metadata': metadata})
-      .eq('id', id);
+  }) {
+    final storedMetadata = Map<String, dynamic>.of(metadata)
+      ..remove('display_url');
+    return client
+        .from('media')
+        .update({'title': title.trim(), 'metadata': storedMetadata})
+        .eq('id', id);
+  }
 
   @override
-  Future<void> deleteMedia(String id) =>
-      client.functions.invoke('delete-media', body: {'mediaId': id});
+  Future<void> deleteMedia(String id) async {
+    await client.functions.invoke('delete-media', body: {'mediaId': id});
+  }
 
   @override
   Future<List<SocialLinkRecord>> listSocialLinks() async {

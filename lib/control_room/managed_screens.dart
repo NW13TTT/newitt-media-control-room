@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
+
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException, StorageException;
 
 import '../auth/auth_models.dart';
+import '../backend/calendar_repository.dart';
 import '../backend/control_room_repository.dart';
 import 'content_section_editor.dart';
 import 'contact_enquiries_screen.dart';
-import 'media_picker_options.dart';
+import 'media_picker.dart';
+import 'media_selection.dart';
 import 'website_feature_inventory_screen.dart';
+import 'website_calendar_screen.dart';
+import 'website_event_manager.dart';
 import '../core/layout/responsive.dart';
 import '../help/smart_help_button.dart';
 import '../websites/website_model.dart';
@@ -60,6 +66,14 @@ class WebsiteManagementScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final activeSession = session;
     final isCustomer = activeSession?.profile.role == AuthRole.customer;
+    final calendarRepository = repository;
+    final calendarWebsites = websites.where(
+      (website) =>
+          website.id != null &&
+          website.domain.toLowerCase() == 'essexparanormal.com' &&
+          activeSession?.profile.role == AuthRole.owner &&
+          activeSession!.profile.websiteIds.contains(website.id),
+    );
     final configuration = websites.isEmpty
         ? null
         : websites.first.configuration;
@@ -76,6 +90,43 @@ class WebsiteManagementScreen extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (calendarRepository is WebsiteEventRepository)
+                  for (final website in calendarWebsites)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.event_available_outlined),
+                        label: const Text('Manage Essex Paranormal events'),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => WebsiteEventManager(
+                              websiteId: website.id!,
+                              repository: calendarRepository as WebsiteEventRepository,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                if (calendarRepository is WebsiteCalendarRepository)
+                  for (final website in calendarWebsites)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.calendar_month_outlined),
+                        label: const Text('Essex Paranormal booking calendar'),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => WebsiteCalendarScreen(
+                              websiteId: website.id!,
+                              websiteName: website.name,
+                              repository:
+                                  calendarRepository
+                                      as WebsiteCalendarRepository,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 _WebsiteAnalyticsSummary(repository: repository!),
                 const SizedBox(height: 12),
                 _WebsiteCloudflareStatus(
@@ -623,6 +674,16 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   int _uploadedCount = 0;
   int _uploadTotal = 0;
   String? _deletingId;
+  String? _uploadWebsiteId;
+
+  String? get _selectedUploadWebsiteId {
+    final websites = widget.websites.where((website) => website.id != null);
+    if (websites.length == 1) return websites.first.id;
+    return websites.any((website) => website.id == _uploadWebsiteId)
+        ? _uploadWebsiteId
+        : null;
+  }
+
   Future<void> _edit(MediaRecord item) async {
     final saved = await showDialog<bool>(
       context: context,
@@ -668,75 +729,15 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
   }
 
   Future<void> _upload() async {
-    if (_uploading || widget.websites.isEmpty) return;
-    // An unrestricted picker is the only variant iOS, iPadOS and Android all
-    // open on the photo library and camera; the selection is checked below.
-    final files = await FilePicker.pickFiles(
-      type: FileType.any,
-      webOptions: mediaPickerWebOptions(),
-    );
-    if (files.isEmpty) return;
-
-    final accepted = <({PlatformFile file, String mediaType})>[];
-    final rejected = <String>[];
-    for (final file in files) {
-      final mediaType = _mediaType(file.extension);
-      if (mediaType == null) {
-        rejected.add('${file.name} is not a supported format');
-        continue;
-      }
-      final size = await file.length();
-      if (size > _maxUploadBytes) {
-        rejected.add('${file.name} is ${_sizeLabel(size)}');
-        continue;
-      }
-      accepted.add((file: file, mediaType: mediaType));
-    }
-
-    if (rejected.isNotEmpty && mounted) {
-      _showMessage(
-        '${rejected.join('. ')}. Photos may be JPG, PNG, HEIC, WebP or GIF, '
-        'video MP4 or MOV, audio MP3, M4A or WAV, up to ${_sizeLabel(_maxUploadBytes)} each.',
-      );
-    }
-    if (accepted.isEmpty) return;
-
-    setState(() {
-      _uploading = true;
-      _uploadedCount = 0;
-      _uploadTotal = accepted.length;
-    });
-    final failures = <String>[];
+    final websiteId = _selectedUploadWebsiteId;
+    if (_uploading || websiteId == null) return;
+    setState(() => _uploading = true);
     try {
-      for (final entry in accepted) {
-        try {
-          final bytes = await entry.file.readAsBytes();
-          if (bytes.isEmpty) {
-            throw const FormatException(
-              'the file could not be read. If it is stored in the cloud, '
-              'download it to this device first.',
-            );
-          }
-          await widget.repository!.uploadMedia(
-            MediaUploadRequest(
-              websiteId: widget.websites.first.id!,
-              fileName: entry.file.name,
-              bytes: bytes,
-              mediaType: entry.mediaType,
-            ),
-          );
-          if (mounted) setState(() => _uploadedCount++);
-        } catch (error) {
-          failures.add('${entry.file.name}: ${_failureReason(error)}');
-        }
-      }
-      if (mounted) {
-        _showMessage(
-          failures.isEmpty
-              ? 'Media uploaded.'
-              : 'Uploaded $_uploadedCount of ${accepted.length}. ${failures.first}',
-        );
-      }
+      await _pickAndUpload(websiteId);
+    } on TimeoutException {
+      if (mounted) _showMessage('The photo picker did not respond. Try again.');
+    } catch (_) {
+      if (mounted) _showMessage('Could not open the photo picker. Try again.');
     } finally {
       if (mounted) {
         setState(() {
@@ -748,12 +749,94 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     }
   }
 
+  Future<void> _pickAndUpload(String websiteId) async {
+    final files = await pickMedia();
+    if (!mounted) return;
+    if (files.isEmpty) {
+      if (mounted) {
+        _showMessage(
+          'No photo was received from the picker. On iPhone, try selecting '
+          'one downloaded photo, or open Control Room in Safari.',
+        );
+      }
+      return;
+    }
+
+    final accepted = <({MediaSelection file, String mediaType})>[];
+    final rejected = <String>[];
+    for (final file in files) {
+      final mediaType = _mediaType(file.extension);
+      if (mediaType == null) {
+        rejected.add('${file.name} is not a supported format');
+        continue;
+      }
+      final size = file.length;
+      if (size > _maxUploadBytes) {
+        rejected.add('${file.name} is ${_sizeLabel(size)}');
+        continue;
+      }
+      accepted.add((file: file, mediaType: mediaType));
+    }
+
+    if (rejected.isNotEmpty && mounted) {
+      _showMessage(
+        '${rejected.join('. ')}. Photos may be JPG, PNG, HEIC, HEIF, WebP or GIF, '
+        'video MP4 or MOV, audio MP3, M4A or WAV, up to ${_sizeLabel(_maxUploadBytes)} each.',
+      );
+    }
+    if (accepted.isEmpty) return;
+
+    setState(() {
+      _uploadedCount = 0;
+      _uploadTotal = accepted.length;
+    });
+    final failures = <String>[];
+    for (final entry in accepted) {
+      try {
+        final bytes = await entry.file.readBytes().timeout(
+          const Duration(seconds: 45),
+        );
+        if (bytes.isEmpty) {
+          throw const FormatException(
+            'the file could not be read. If it is stored in the cloud, '
+            'download it to this device first.',
+          );
+        }
+        if (bytes.length > _maxUploadBytes) {
+          throw FormatException(
+            'the file exceeds the ${_sizeLabel(_maxUploadBytes)} upload limit after processing.',
+          );
+        }
+        await widget.repository!.uploadMedia(
+          MediaUploadRequest(
+            websiteId: websiteId,
+            fileName: entry.file.name,
+            bytes: bytes,
+            mediaType: entry.mediaType,
+          ),
+        );
+        if (mounted) setState(() => _uploadedCount++);
+      } catch (error) {
+        failures.add('${entry.file.name}: ${_failureReason(error)}');
+      }
+    }
+    if (mounted) {
+      _showMessage(
+        failures.isEmpty
+            ? 'Media uploaded.'
+            : 'Uploaded $_uploadedCount of ${accepted.length}. ${failures.first}',
+      );
+    }
+  }
+
   void _showMessage(String message) => ScaffoldMessenger.of(
     context,
   ).showSnackBar(SnackBar(content: Text(message), duration: _messageDuration));
 
   String _failureReason(Object error) {
     final reason = switch (error) {
+      TimeoutException() =>
+        'The file took too long to read. Download it from iCloud and retry.',
       MediaUploadException() => error.toString(),
       StorageException(:final message) => message,
       PostgrestException(:final message) => message,
@@ -773,6 +856,37 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
         ? const _UnavailableState()
         : Column(
             children: [
+              if (widget.repository
+                  case final MediaStorageUsageRepository usage)
+                FutureBuilder<({int usedBytes, int quotaBytes})?>(
+                  future: usage.mediaStorageUsage(),
+                  builder: (context, snapshot) {
+                    final usage = snapshot.data;
+                    if (usage == null) return const SizedBox.shrink();
+                    return Text(
+                      'Storage used: ${_sizeLabel(usage.usedBytes)} of ${_sizeLabel(usage.quotaBytes)}',
+                    );
+                  },
+                ),
+              if (widget.websites
+                      .where((website) => website.id != null)
+                      .length >
+                  1)
+                DropdownButton<String>(
+                  value: _selectedUploadWebsiteId,
+                  hint: const Text('Choose a website for uploads'),
+                  onChanged: _uploading
+                      ? null
+                      : (id) => setState(() => _uploadWebsiteId = id),
+                  items: [
+                    for (final website in widget.websites)
+                      if (website.id != null)
+                        DropdownMenuItem(
+                          value: website.id,
+                          child: Text(website.name),
+                        ),
+                  ],
+                ),
               Align(
                 alignment: Alignment.centerRight,
                 child: Row(
@@ -783,7 +897,9 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                       tooltip: 'Media Library help',
                     ),
                     FilledButton.icon(
-                      onPressed: _uploading ? null : _upload,
+                      onPressed: _uploading || _selectedUploadWebsiteId == null
+                          ? null
+                          : _upload,
                       icon: _uploading
                           ? const SizedBox(
                               width: 18,
@@ -793,7 +909,9 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                           : const Icon(Icons.upload_file),
                       label: Text(
                         _uploading
-                            ? 'Uploading $_uploadedCount/$_uploadTotal...'
+                            ? (_uploadTotal == 0
+                                  ? 'Waiting for photo selection…'
+                                  : 'Uploading $_uploadedCount/$_uploadTotal…')
                             : 'Upload media',
                       ),
                     ),
@@ -823,8 +941,7 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
                     return const _EmptyState(
                       icon: Icons.perm_media_outlined,
                       title: 'No media found',
-                      message:
-                          'Upload images, video or audio to use them in this website.',
+                      message: 'Upload images, video or audio to use them in this website.',
                     );
                   }
                   final categories =
@@ -1057,6 +1174,12 @@ class _MediaMetadataDialogState extends State<_MediaMetadataDialog> {
   late final description = TextEditingController(
     text: '${widget.item.metadata['description'] ?? ''}',
   );
+  late final altText = TextEditingController(
+    text: '${widget.item.metadata['altText'] ?? ''}',
+  );
+  late final galleryPosition = TextEditingController(
+    text: '${widget.item.metadata['galleryPosition'] ?? ''}',
+  );
   late final caption = TextEditingController(
     text: '${widget.item.metadata['caption'] ?? ''}',
   );
@@ -1092,6 +1215,8 @@ class _MediaMetadataDialogState extends State<_MediaMetadataDialog> {
   void dispose() {
     title.dispose();
     description.dispose();
+    altText.dispose();
+    galleryPosition.dispose();
     caption.dispose();
     category.dispose();
     location.dispose();
@@ -1114,16 +1239,23 @@ class _MediaMetadataDialogState extends State<_MediaMetadataDialog> {
               controller: title,
               decoration: const InputDecoration(labelText: 'Title'),
             ),
-            DropdownButtonFormField<String>(
-              initialValue: type,
-              items: const [
-                'image/jpeg',
-                'video/mp4',
-                'audio/mpeg',
-              ].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
-              onChanged: (v) => setState(() => type = v!),
-              decoration: const InputDecoration(labelText: 'Media type'),
-            ),
+            if (type.startsWith('image/')) ...[
+              TextField(
+                controller: altText,
+                maxLength: 200,
+                decoration: const InputDecoration(
+                  labelText: 'Alternative text',
+                ),
+              ),
+              TextField(
+                controller: galleryPosition,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Gallery position',
+                  helperText: 'Lower numbers appear first.',
+                ),
+              ),
+            ],
             TextField(
               controller: caption,
               decoration: const InputDecoration(
@@ -1185,6 +1317,16 @@ class _MediaMetadataDialogState extends State<_MediaMetadataDialog> {
   );
   Future<void> _save() async {
     if (title.text.trim().isEmpty) return;
+    final position = int.tryParse(galleryPosition.text.trim());
+    if (galleryPosition.text.trim().isNotEmpty &&
+        (position == null || position < 1 || position > 9999)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter a gallery position between 1 and 9999.'),
+        ),
+      );
+      return;
+    }
     setState(() => saving = true);
     try {
       await widget.repository.saveMediaMetadata(
@@ -1194,6 +1336,8 @@ class _MediaMetadataDialogState extends State<_MediaMetadataDialog> {
           ...widget.item.metadata,
           'type': type,
           'caption': caption.text,
+          'altText': altText.text.trim(),
+          'galleryPosition': position,
           'description': description.text,
           'category': category.text,
           'location': location.text,
